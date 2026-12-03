@@ -65,13 +65,13 @@ declare_oxc_lint!(
     unicorn,
     style,
     config = MaxNestedCalls,
-    version = "next",
+    version = "1.71.0",
     short_description = "Limit the depth of nested calls.",
 );
 
 impl Rule for MaxNestedCalls {
     fn from_configuration(value: serde_json::Value) -> Result<Self, serde_json::error::Error> {
-        serde_json::from_value::<DefaultRuleConfig<Self>>(value).map(DefaultRuleConfig::into_inner)
+        DefaultRuleConfig::<Self>::from_value(value).map(DefaultRuleConfig::into_inner)
     }
 
     fn run<'a>(&self, node: &AstNode<'a>, ctx: &LintContext<'a>) {

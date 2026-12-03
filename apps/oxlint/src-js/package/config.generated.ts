@@ -2161,6 +2161,7 @@ export interface DummyRuleMap {
     | [AllowWarnDeny, NoReservedComponentNames]
     | [AllowWarnDeny, NoReservedKeysConfig]
     | [AllowWarnDeny, NoReservedPropsConfig]
+    | [AllowWarnDeny, OrderInComponentsConfig]
     | [AllowWarnDeny, CaseType2]
     | [AllowWarnDeny, CaseType2, Options]
     | [AllowWarnDeny, RequireDirectExport]

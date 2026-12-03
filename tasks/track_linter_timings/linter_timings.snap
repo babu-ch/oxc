@@ -695,3 +695,4 @@ vue/require-default-prop                                |  76731
 vue/require-prop-types                                  |  64029
 vue/require-render-return                               |  16812
 vue/require-typed-ref                                   |  24652
+vue/require-valid-default-prop                          |  76731

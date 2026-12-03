@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use cow_utils::CowUtils;
 
 use oxc_ast::{
-    AstKind,
+    AstKind, StaticPropertyName,
     ast::{
         ArrowFunctionExpression, BindingPattern, CallExpression, ChainElement, Expression,
         Function, FunctionBody, ObjectExpression, ObjectPattern, ObjectPropertyKind, PropertyKey,
@@ -21,7 +21,7 @@ use crate::{
     context::LintContext,
     frameworks::FrameworkOptions,
     rule::Rule,
-    utils::{find_property, for_each_define_props_type_signature, is_vue_component_options_object},
+    utils::{for_each_define_props_type_signature, is_vue_component_options_object},
 };
 
 /// Constructor names that Vue recognizes as prop types.
@@ -103,9 +103,10 @@ impl Rule for RequireValidDefaultProp {
                 if !is_vue_component_options_object(node, ctx) {
                     return;
                 }
-                let Some(props_prop) = find_property(obj, "props") else { return };
-                let Expression::ObjectExpression(props_obj) =
-                    props_prop.value.get_inner_expression()
+                let Some(PropValue::Expr(props_value)) = find_property(obj, "props") else {
+                    return;
+                };
+                let Expression::ObjectExpression(props_obj) = props_value.get_inner_expression()
                 else {
                     return;
                 };
@@ -161,18 +162,20 @@ struct DefaultSources<'a> {
 }
 
 impl<'a> DefaultSources<'a> {
-    fn with_defaults_expr(&self, name: &str) -> Option<&'a Expression<'a>> {
+    fn with_defaults_value(&self, name: &StaticPropertyName) -> Option<PropValue<'a>> {
         let obj = self.with_defaults?;
-        obj.properties.iter().find_map(|prop| {
-            let ObjectPropertyKind::ObjectProperty(p) = prop else { return None };
-            (p.key.static_name().as_deref() == Some(name)).then_some(&p.value)
-        })
+        obj.properties
+            .iter()
+            .find(|prop| {
+                prop.key().and_then(PropertyKey::static_name).is_some_and(|key| key == *name)
+            })
+            .and_then(PropValue::from_kind)
     }
 
-    fn assignment_expr(&self, name: &str) -> Option<&'a Expression<'a>> {
+    fn assignment_expr(&self, name: &StaticPropertyName) -> Option<&'a Expression<'a>> {
         let pattern = self.destructure?;
         pattern.properties.iter().find_map(|prop| {
-            if prop.key.static_name().as_deref() != Some(name) {
+            if !prop.key.static_name().is_some_and(|key| key == *name) {
                 return None;
             }
             match &prop.value {
@@ -257,25 +260,26 @@ fn process_prop<'a>(
     let (type_names, default_property) =
         if let Expression::ObjectExpression(prop_def) = value.get_inner_expression() {
             let Some(type_prop) = find_property(prop_def, "type") else { return };
-            (
-                collect_native_types(&type_prop.value),
-                find_property(prop_def, "default").map(|p| &p.value),
-            )
+            let type_names = match type_prop {
+                PropValue::Expr(expr) => collect_native_types(expr),
+                PropValue::Method(_) => Vec::new(),
+            };
+            (type_names, find_property(prop_def, "default"))
         } else {
             (collect_native_types(value), None)
         };
 
     let name = key.static_name();
-    let mut defaults: Vec<(DefaultSrc, &Expression)> = Vec::new();
+    let mut defaults: Vec<(DefaultSrc, PropValue)> = Vec::new();
     if let Some(def) = default_property {
         defaults.push((DefaultSrc::DefaultProperty, def));
     }
-    if let Some(name) = name.as_deref() {
-        if let Some(expr) = sources.with_defaults_expr(name) {
-            defaults.push((DefaultSrc::WithDefaults, expr));
+    if let Some(name) = &name {
+        if let Some(value) = sources.with_defaults_value(name) {
+            defaults.push((DefaultSrc::WithDefaults, value));
         }
         if let Some(expr) = sources.assignment_expr(name) {
-            defaults.push((DefaultSrc::Assignment, expr));
+            defaults.push((DefaultSrc::Assignment, PropValue::Expr(expr)));
         }
     }
     if defaults.is_empty() || type_names.is_empty() {
@@ -283,7 +287,7 @@ fn process_prop<'a>(
     }
 
     let display = match &name {
-        Some(name) => Cow::Borrowed(name.as_ref()),
+        Some(name) => display_name(name),
         None => Cow::Owned(format!("[{}]", key.span().source_text(ctx.source_text()))),
     };
     for (src, expr) in defaults {
@@ -305,19 +309,58 @@ fn process_type_signature<'a>(
         return;
     }
 
-    let mut defaults: Vec<(DefaultSrc, &Expression)> = Vec::new();
-    if let Some(expr) = sources.with_defaults_expr(&name) {
-        defaults.push((DefaultSrc::WithDefaults, expr));
+    let mut defaults: Vec<(DefaultSrc, PropValue)> = Vec::new();
+    if let Some(value) = sources.with_defaults_value(&name) {
+        defaults.push((DefaultSrc::WithDefaults, value));
     }
     if let Some(expr) = sources.assignment_expr(&name) {
-        defaults.push((DefaultSrc::Assignment, expr));
+        defaults.push((DefaultSrc::Assignment, PropValue::Expr(expr)));
     }
     if defaults.is_empty() {
         return;
     }
+    let display = display_name(&name);
     for (src, expr) in defaults {
-        check_default(ctx, &name, &type_names, src, expr);
+        check_default(ctx, &display, &type_names, src, expr);
     }
+}
+
+fn display_name<'n>(name: &'n StaticPropertyName) -> Cow<'n, str> {
+    match name.as_str() {
+        Some(name) => Cow::Borrowed(name),
+        None => Cow::Owned(name.display().to_string()),
+    }
+}
+
+/// A property value as ESTree's `Property.value` sees it: a method or accessor
+/// (`default() {}`, `get default() {}`) contributes its function expression.
+#[derive(Clone, Copy)]
+enum PropValue<'a> {
+    Expr(&'a Expression<'a>),
+    Method(&'a Function<'a>),
+}
+
+impl GetSpan for PropValue<'_> {
+    fn span(&self) -> Span {
+        match self {
+            PropValue::Expr(expr) => expr.span(),
+            PropValue::Method(func) => func.span,
+        }
+    }
+}
+
+impl<'a> PropValue<'a> {
+    fn from_kind(prop: &'a ObjectPropertyKind<'a>) -> Option<Self> {
+        match prop {
+            ObjectPropertyKind::ObjectProperty(p) => Some(Self::Expr(&p.value)),
+            ObjectPropertyKind::MethodProperty(p) => Some(Self::Method(&p.value)),
+            ObjectPropertyKind::SpreadProperty(_) => None,
+        }
+    }
+}
+
+fn find_property<'a>(obj: &'a ObjectExpression<'a>, name: &str) -> Option<PropValue<'a>> {
+    obj.find_property(name).and_then(PropValue::from_kind)
 }
 
 fn check_default<'a>(
@@ -325,9 +368,13 @@ fn check_default<'a>(
     display: &str,
     type_names: &[&'static str],
     src: DefaultSrc,
-    expr: &'a Expression<'a>,
+    expr: PropValue<'a>,
 ) {
-    let Some(def_type) = get_value_type(expr) else { return };
+    let def_type = match expr {
+        PropValue::Expr(expr) => get_value_type(expr),
+        PropValue::Method(func) => func.body.as_deref().map(ValueType::BlockFn),
+    };
+    let Some(def_type) = def_type else { return };
 
     if def_type.is_function() {
         if type_names.contains(&"Function") {
@@ -432,7 +479,7 @@ fn get_value_type<'a>(expr: &'a Expression<'a>) -> Option<ValueType<'a>> {
             Some(ValueType::Plain("Object"))
         }
         Expression::FunctionExpression(func) => func.body.as_deref().map(ValueType::BlockFn),
-        Expression::ArrowFunctionExpression(arrow) => Some(arrow_value_type(arrow)),
+        Expression::ArrowFunctionExpression(arrow) => arrow_value_type(arrow),
         _ => None,
     }
 }
@@ -442,14 +489,12 @@ fn native_call_type<'a>(call: &CallExpression<'a>) -> Option<ValueType<'a>> {
     as_native_type(&ident.name).map(ValueType::Plain)
 }
 
-fn arrow_value_type<'a>(arrow: &'a ArrowFunctionExpression<'a>) -> ValueType<'a> {
-    if arrow.expression
-        && let Some(body) = arrow.get_expression()
-    {
+fn arrow_value_type<'a>(arrow: &'a ArrowFunctionExpression<'a>) -> Option<ValueType<'a>> {
+    if let Some(body) = arrow.get_expression() {
         let return_type = get_value_type(body).map(|vt| vt.type_name());
-        return ValueType::ArrowExpr { body, return_type };
+        return Some(ValueType::ArrowExpr { body, return_type });
     }
-    ValueType::BlockFn(&arrow.body)
+    arrow.get_function_body().map(ValueType::BlockFn)
 }
 
 fn as_native_type(name: &str) -> Option<&'static str> {

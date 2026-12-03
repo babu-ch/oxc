@@ -1,4 +1,4 @@
-use std::ops::Deref;
+use std::{borrow::Cow, ops::Deref};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,7 @@ use oxc_ast::{
     AstKind,
     ast::{
         Argument, CallExpression, ExportDefaultDeclarationKind, Expression, NewExpression,
-        ObjectExpression,
+        ObjectExpression, ObjectPropertyKind, StringLiteral,
     },
 };
 use oxc_diagnostics::OxcDiagnostic;
@@ -20,7 +20,7 @@ use crate::{
     context::{ContextHost, LintContext},
     frameworks::FrameworkOptions,
     rule::{DefaultRuleConfig, Rule},
-    utils::{find_property, is_vue_component_options_object, vue_casing},
+    utils::{is_vue_component_options_object, vue_casing},
 };
 
 const VUE_BUILTIN_COMPONENTS: &[&str] = &[
@@ -111,7 +111,7 @@ impl Rule for MultiWordComponentNames {
                 if !is_vue_component_options_object(node, ctx) {
                     return;
                 }
-                if let Some(prop) = find_property(obj, "name") {
+                if let Some(ObjectPropertyKind::ObjectProperty(prop)) = obj.find_property("name") {
                     validate_value(ctx, &prop.value, &self.ignores);
                 }
             }
@@ -124,7 +124,8 @@ impl Rule for MultiWordComponentNames {
                 } else if is_script_setup
                     && is_define_options_call(call)
                     && let Some(Argument::ObjectExpression(obj)) = call.arguments.first()
-                    && let Some(prop) = find_property(obj, "name")
+                    && let Some(ObjectPropertyKind::ObjectProperty(prop)) =
+                        obj.find_property("name")
                 {
                     validate_value(ctx, &prop.value, &self.ignores);
                 }
@@ -244,7 +245,7 @@ fn collect_state(
 
 fn record_options_object(obj: &ObjectExpression<'_>, has_name: &mut bool, has_vue: &mut bool) {
     *has_vue = true;
-    if find_property(obj, "name").is_some() {
+    if obj.find_property("name").is_some() {
         *has_name = true;
     }
 }
@@ -296,19 +297,24 @@ fn validate_value(ctx: &LintContext, expr: &Expression, ignores: &[String]) {
     let Expression::StringLiteral(lit) = expr else {
         return;
     };
-    let name = lit.value.as_str();
-    if !is_valid_component_name(name, ignores) {
-        ctx.diagnostic(multi_word_component_names_diagnostic(lit.span, name));
-    }
+    validate_literal(ctx, lit, ignores);
 }
 
 fn validate_argument(ctx: &LintContext, arg: &Argument, ignores: &[String]) {
     let Argument::StringLiteral(lit) = arg else {
         return;
     };
-    let name = lit.value.as_str();
-    if !is_valid_component_name(name, ignores) {
-        ctx.diagnostic(multi_word_component_names_diagnostic(lit.span, name));
+    validate_literal(ctx, lit, ignores);
+}
+
+fn validate_literal(ctx: &LintContext, lit: &StringLiteral, ignores: &[String]) {
+    // Names containing lone surrogates have no `&str` form.
+    let name = lit
+        .value
+        .as_str()
+        .map_or_else(|| Cow::Owned(lit.value.display().to_string()), Cow::Borrowed);
+    if !is_valid_component_name(&name, ignores) {
+        ctx.diagnostic(multi_word_component_names_diagnostic(lit.span, &name));
     }
 }
 
@@ -338,7 +344,7 @@ fn is_valid_component_name(name: &str, ignores: &[String]) -> bool {
             return true;
         }
         if !ignore.is_empty()
-            && vue_casing::is_pascal_case(ignore)
+            && vue_casing::is_pascal_case(ignore.as_str().into())
             && vue_casing::kebab_case(ignore) == name
         {
             return true;

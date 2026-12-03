@@ -689,6 +689,7 @@ vue/no-import-compiler-macros                           |    103
 vue/no-required-prop-with-default                       |  62608
 vue/no-shared-component-data                            |  32374
 vue/no-side-effects-in-computed-properties              |  94090
+vue/one-component-per-file                              |      7
 vue/prefer-import-from-vue                              |      7
 vue/prop-name-casing                                    |  76731
 vue/require-default-prop                                |  76731

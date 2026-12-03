@@ -2149,6 +2149,7 @@ export interface DummyRuleMap {
     | [AllowWarnDeny, DeclarationStyle2]
     | [AllowWarnDeny, DefinePropsDestructuring]
     | [AllowWarnDeny, MaxProps]
+    | [AllowWarnDeny, MultiWordComponentNamesConfig]
     | [AllowWarnDeny, NextTickOption]
     | [AllowWarnDeny, NoAsyncInComputedPropertiesConfig]
     | [AllowWarnDeny, NoDeprecatedModelDefinitionConfig]

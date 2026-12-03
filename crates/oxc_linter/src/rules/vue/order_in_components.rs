@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use oxc_ast::{
     AstKind, Comment,
     ast::{
-        ArrayExpressionElement, ChainElement, Expression, ObjectExpression, ObjectProperty,
-        ObjectPropertyKind, UnaryOperator,
+        ArrayExpressionElement, ChainElement, Expression, ObjectExpression, ObjectPropertyKind,
+        UnaryOperator,
     },
 };
 use oxc_diagnostics::OxcDiagnostic;
@@ -237,31 +237,32 @@ impl OrderInComponents {
         let position = |name: &str| order_map.get(name).copied();
 
         // Keep the original index so the side-effect range can include spreads.
-        let properties: Vec<(usize, &ObjectProperty<'a>, String)> = obj
+        let properties: Vec<(usize, &ObjectPropertyKind<'a>, String)> = obj
             .properties
             .iter()
             .enumerate()
-            .filter_map(|(idx, prop)| match prop {
-                ObjectPropertyKind::ObjectProperty(p) => {
-                    // Mirrors upstream: a static name, else the bare identifier of a
-                    // computed key like `[name]`, else empty.
-                    let name = p.key.static_name().map_or_else(
-                        || match p.key.as_expression().map(Expression::get_inner_expression) {
-                            Some(Expression::Identifier(ident)) => ident.name.to_string(),
-                            _ => String::new(),
-                        },
-                        std::borrow::Cow::into_owned,
-                    );
-                    Some((idx, p.as_ref(), name))
-                }
-                ObjectPropertyKind::SpreadProperty(_) => None,
+            .filter_map(|(idx, prop)| {
+                let key = prop.key()?;
+                // Mirrors upstream: a static name, else the bare identifier of a
+                // computed key like `[name]`, else empty.
+                let name = match key.static_name() {
+                    Some(name) => {
+                        name.as_str().map_or_else(|| name.display().to_string(), str::to_string)
+                    }
+                    None => match key.as_expression().map(Expression::get_inner_expression) {
+                        Some(Expression::Identifier(ident)) => ident.name.to_string(),
+                        _ => String::new(),
+                    },
+                };
+                Some((idx, prop, name))
             })
             .collect();
 
         for (list_idx, (orig_idx, prop, name)) in properties.iter().enumerate() {
             let Some(order_pos) = position(name) else { continue };
 
-            let mut unordered: Vec<&(usize, &ObjectProperty<'a>, String)> = properties[..list_idx]
+            let mut unordered: Vec<&(usize, &ObjectPropertyKind<'a>, String)> = properties
+                [..list_idx]
                 .iter()
                 .filter(|(_, _, n)| position(n).is_some_and(|p| p > order_pos))
                 .collect();
@@ -391,6 +392,10 @@ fn property_is_side_effect_free(prop: &ObjectPropertyKind) -> bool {
             // is part of the property the same way the value is.
             p.key.as_expression().is_none_or(expr_is_side_effect_free)
                 && expr_is_side_effect_free(&p.value)
+        }
+        // The method body is not invoked here, like a function expression value.
+        ObjectPropertyKind::MethodProperty(m) => {
+            m.key.as_expression().is_none_or(expr_is_side_effect_free)
         }
         ObjectPropertyKind::SpreadProperty(s) => expr_is_side_effect_free(&s.argument),
     }

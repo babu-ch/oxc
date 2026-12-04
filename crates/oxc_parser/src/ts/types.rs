@@ -565,8 +565,8 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         // A keyword and a qualified name both consume the first token, so decide
         // between them afterwards instead of lexing the following token twice.
         if self.at(Kind::Dot) {
-            let ident = IdentifierName::new(span, self.ident(self.token_source(&token)), self);
-            let name = TSTypeName::new_identifier_reference(ident.span, ident.name, self);
+            let ident = self.ident(self.token_source(&token));
+            let name = TSTypeName::new_identifier_reference(span, ident, self);
             let name = self.parse_ts_qualified_type_name(span.start, name);
             return self.parse_type_reference_with_name(span.start, name);
         }
@@ -1979,13 +1979,13 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         if self.is_start_of_left_hand_side_expression() {
             return true;
         }
-        match self.cur_kind() {
-            kind if kind.is_unary_operator() => true,
-            kind if kind.is_update_operator() => true,
-            Kind::LAngle | Kind::Await | Kind::Yield | Kind::Private | Kind::At => true,
-            _ if self.is_binary_operator() => true,
-            kind => kind.is_identifier_reference(self.ctx.has_yield(), self.ctx.has_await()),
-        }
+        let kind = self.cur_kind();
+        kind.is_unary_operator()
+            || kind.is_update_operator()
+            || matches!(
+                kind,
+                Kind::LAngle | Kind::Await | Kind::Yield | Kind::PrivateIdentifier | Kind::At
+            )
     }
 
     fn is_start_of_left_hand_side_expression(&mut self) -> bool {
